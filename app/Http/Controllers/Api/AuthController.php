@@ -50,7 +50,12 @@ class AuthController extends ApiController
 
     public function me(Request $request)
     {
-        return response()->json(Presenters::user($request->user()));
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(null, 401);
+        }
+
+        return response()->json(Presenters::user($user));
     }
 
     private function passwordMatches(string $plain, string $hash): bool

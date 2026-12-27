@@ -19,6 +19,9 @@ class Audit
         'UNDANG_ANGGOTA'        => 'Undang Anggota',
         'VERIFIKASI_LINGKUNGAN' => 'Verifikasi Lingkungan',
         'UBAH_KONFIGURASI'      => 'Ubah Konfigurasi Platform',
+        'TAMBAH_PENGGUNA'       => 'Tambah Akun Pengurus',
+        'UBAH_PENGGUNA'         => 'Ubah Akun Pengurus',
+        'UBAH_STATUS_PENGGUNA'  => 'Ubah Status Akun',
     ];
 
     public static function log(Pengguna $u, string $aksi, ?string $target = null, ?string $detail = null, ?int $lingkunganId = null): void

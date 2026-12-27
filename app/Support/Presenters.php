@@ -42,6 +42,7 @@ class Presenters
             'rw'            => $rwNo,
             'lingkunganId'  => $ling?->id,
             'permissions'   => Roles::permissions($u->peran),
+            'status'        => $u->status === 'AKTIF' ? 'ACTIVE' : 'SUSPENDED',
         ];
     }
 
@@ -65,6 +66,11 @@ class Presenters
             'category'        => Fmt::CATEGORY[$t->kategori] ?? $t->kategori,
             'period'          => Fmt::period($t->periode),
             'periodRaw'       => $t->periode,
+            'description'     => $t->deskripsi,
+            'purpose'         => $t->tujuan,
+            'batchId'         => $t->batch_id ? (int) $t->batch_id : null,
+            'issuedAt'        => Fmt::dateTime($t->diterbitkan_pada),
+            'issuedAtRaw'     => $t->diterbitkan_pada,
         ];
     }
 
@@ -79,7 +85,9 @@ class Presenters
             'method'       => Fmt::method($p->metode, $p->referensi_metode),
             'amount'       => (float) $p->nominal,
             'date'         => Fmt::dateTime($p->dibayar_pada),
-            'proofUrl'     => '#',
+            'proofUrl'     => self::proofUrl($p),
+            'proofName'    => self::proofName($p),
+            'proofType'    => self::proofType($p),
             'status'       => 'PENDING',
         ];
     }
@@ -89,14 +97,60 @@ class Presenters
         return [
             'id'           => (int) $p->id,
             'date'         => Fmt::date($p->dibayar_pada),
+            'dateTime'     => Fmt::dateTime($p->dibayar_pada),
             'houseNo'      => $p->tagihan?->rumah?->nomor_rumah,
             'residentName' => $p->pembayar?->nama_lengkap,
             'billTitle'    => $p->tagihan?->judul,
+            'billId'       => (int) $p->tagihan_id,
             'amount'       => (float) $p->nominal,
             'method'       => Fmt::method($p->metode, $p->referensi_metode),
+            'proofUrl'     => self::proofUrl($p),
+            'proofName'    => self::proofName($p),
+            'proofType'    => self::proofType($p),
             'status'       => Fmt::PAYMENT_STATUS[$p->status] ?? $p->status,
             'reason'       => $p->status === 'DITOLAK' ? $p->catatan : null,
         ];
+    }
+
+    public static function transactionDetail($p): array
+    {
+        $data = self::transaction($p);
+        $data['reference'] = $p->referensi_metode;
+        $data['confirmedAt'] = Fmt::dateTime($p->dikonfirmasi_pada);
+        $data['bill'] = $p->tagihan ? self::bill($p->tagihan) : null;
+
+        return $data;
+    }
+
+    private static function proofUrl($p): ?string
+    {
+        return $p->bukti_path ? '/api/payments/' . $p->id . '/proof' : null;
+    }
+
+    private static function proofName($p): ?string
+    {
+        if (! $p->bukti_path) {
+            return null;
+        }
+
+        $ext = strtolower(pathinfo($p->bukti_path, PATHINFO_EXTENSION));
+
+        return 'bukti-pembayaran-' . $p->id . ($ext ? '.' . $ext : '');
+    }
+
+    private static function proofType($p): ?string
+    {
+        if (! $p->bukti_path) {
+            return null;
+        }
+
+        return match (strtolower(pathinfo($p->bukti_path, PATHINFO_EXTENSION))) {
+            'jpg', 'jpeg' => 'image/jpeg',
+            'png'         => 'image/png',
+            'webp'        => 'image/webp',
+            'pdf'         => 'application/pdf',
+            default       => 'application/octet-stream',
+        };
     }
 
     public static function announcement($a): array

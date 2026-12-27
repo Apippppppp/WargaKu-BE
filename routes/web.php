@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\Api\BillBatchController;
+use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\ActivityController;
 use App\Http\Controllers\Api\AnnouncementController;
 use App\Http\Controllers\Api\AuditLogController;
@@ -13,6 +15,9 @@ use App\Http\Controllers\Api\MemberController;
 use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\PlatformConfigController;
 use App\Http\Controllers\Api\ScopeController;
+use App\Http\Controllers\Api\UsersController;
+use App\Http\Controllers\Api\InvitationController;
+use App\Http\Middleware\EnsureFamilyMember;
 use App\Http\Middleware\EnsureRole;
 use Illuminate\Support\Facades\Route;
 
@@ -31,24 +36,41 @@ $warga     = EnsureRole::class . ':KEPALA_KELUARGA,ANGGOTA_KELUARGA';
 $kepala    = EnsureRole::class . ':KEPALA_KELUARGA';
 $rw        = EnsureRole::class . ':KETUA_RW';
 $super     = EnsureRole::class . ':SUPER_ADMIN';
+$family    = EnsureFamilyMember::class;
+$billing   = EnsureRole::class . ':BENDAHARA,KETUA_RT,KETUA_RW';
+$laporanAll= EnsureRole::class . ':BENDAHARA,KETUA_RT,KETUA_RW,SUPER_ADMIN';
 
-Route::prefix('api')->group(function () use ($pengurus, $keuangan, $laporan, $warga, $kepala, $rw, $super) {
+Route::prefix('api')->group(function () use ($pengurus, $keuangan, $laporan, $warga, $kepala, $rw, $super, $family, $billing, $laporanAll) {
     Route::post('login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 
-    Route::middleware('auth')->group(function () use ($pengurus, $keuangan, $laporan, $warga, $kepala, $rw, $super) {
+    Route::middleware('auth')->group(function () use ($pengurus, $keuangan, $laporan, $warga, $kepala, $rw, $super, $family, $billing, $laporanAll) {
         Route::post('logout', [AuthController::class, 'logout']);
         Route::get('me', [AuthController::class, 'me']);
         Route::get('scopes', [ScopeController::class, 'index']);
 
-        // Tagihan & pembayaran
-        Route::get('bills', [BillController::class, 'index']);
-        Route::post('bills/issue', [BillController::class, 'issue'])->middleware($pengurus);
-        Route::get('transactions', [PaymentController::class, 'history']);
-        Route::get('payments/pending', [PaymentController::class, 'pending'])->middleware($keuangan);
-        Route::post('payments', [PaymentController::class, 'store'])->middleware($kepala);
-        Route::post('payments/cash', [PaymentController::class, 'cash'])->middleware($keuangan);
-        Route::post('payments/{id}/confirm', [PaymentController::class, 'confirm'])->middleware($keuangan);
-        Route::post('payments/{id}/reject', [PaymentController::class, 'reject'])->middleware($keuangan);
+        // Undangan keluarga (akun anggota keluarga yang belum bergabung)
+        Route::get('family/invitations', [InvitationController::class, 'index']);
+        Route::post('family/invitations/{id}/accept', [InvitationController::class, 'accept']);
+        Route::post('family/invitations/{id}/reject', [InvitationController::class, 'reject']);
+
+        // Tagihan & pembayaran (wajib sudah tergabung dalam keluarga)
+        Route::get('bills', [BillController::class, 'index'])->middleware($family);
+        Route::get('bills/{id}', [BillController::class, 'show'])->whereNumber('id')->middleware($family);
+        Route::post('bills/issue', [BillController::class, 'issue'])->middleware([$family, $pengurus]);
+        Route::post('bills/bulk', [BillBatchController::class, 'store'])->middleware([$family, $billing]);
+        Route::get('bill-batches', [BillBatchController::class, 'index'])->middleware([$family, $laporanAll]);
+        Route::get('bill-batches/{id}', [BillBatchController::class, 'show'])->whereNumber('id')->middleware([$family, $laporanAll]);
+
+        Route::get('transactions', [PaymentController::class, 'history'])->middleware($family);
+        Route::get('payments/pending', [PaymentController::class, 'pending'])->middleware([$family, $keuangan]);
+        Route::get('payments/{id}', [PaymentController::class, 'show'])->whereNumber('id')->middleware($family);
+        Route::get('payments/{id}/proof', [PaymentController::class, 'proof'])->whereNumber('id')->middleware($family);
+        Route::get('payments/{id}/invoice', [InvoiceController::class, 'preview'])->whereNumber('id')->middleware([$family, $warga]);
+        Route::get('payments/{id}/invoice/pdf', [InvoiceController::class, 'downloadPdf'])->whereNumber('id')->middleware([$family, $warga]);
+        Route::post('payments', [PaymentController::class, 'store'])->middleware([$family, $kepala]);
+        Route::post('payments/cash', [PaymentController::class, 'cash'])->middleware([$family, $keuangan]);
+        Route::post('payments/{id}/confirm', [PaymentController::class, 'confirm'])->middleware([$family, $keuangan]);
+        Route::post('payments/{id}/reject', [PaymentController::class, 'reject'])->middleware([$family, $keuangan]);
 
         // Laporan & master data
         Route::get('finance-summary', [FinanceController::class, 'summary'])->middleware($laporan);
@@ -77,6 +99,11 @@ Route::prefix('api')->group(function () use ($pengurus, $keuangan, $laporan, $wa
         Route::post('environments/{id}/verify', [EnvironmentController::class, 'verify'])->middleware($super);
         Route::get('platform-config', [PlatformConfigController::class, 'show'])->middleware($super);
         Route::put('platform-config', [PlatformConfigController::class, 'update'])->middleware($super);
+
+        Route::get('users', [UsersController::class, 'index'])->middleware($super);
+        Route::post('users', [UsersController::class, 'store'])->middleware($super);
+        Route::put('users/{id}', [UsersController::class, 'update'])->middleware($super);
+        Route::patch('users/{id}/status', [UsersController::class, 'status'])->middleware($super);
     });
 
     // Endpoint /api/... yang tidak ada: balas JSON, bukan halaman SPA.

@@ -24,4 +24,14 @@ class Tagihan extends Model
     {
         return $this->hasMany(Pembayaran::class, 'tagihan_id');
     }
+
+    public function batch()
+    {
+        return $this->belongsTo(TagihanBatch::class, 'batch_id');
+    }
+
+    public function penerbit()
+    {
+        return $this->belongsTo(Pengguna::class, 'diterbitkan_oleh');
+    }
 }

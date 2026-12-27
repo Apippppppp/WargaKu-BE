@@ -8,8 +8,10 @@ use App\Models\Tagihan;
 use App\Support\Audit;
 use App\Support\Fmt;
 use App\Support\Presenters;
+use App\Support\Scope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -57,45 +59,106 @@ class PaymentController extends ApiController
             'billId' => 'required|integer',
             'amount' => 'required|numeric|gt:0|max:99999999',
             'method' => 'required|string|max:60',
+            'proof'  => 'nullable|file|mimes:jpg,jpeg,png,webp,pdf|max:5120',
         ]);
         [$metode, $ref] = $this->normalizeMethod($data['method']);
         $amount = round((float) $data['amount'], 2);
 
-        $payment = DB::transaction(function () use ($u, $data, $metode, $ref, $amount) {
-            $t = Tagihan::whereKey($data['billId'])->where('rumah_id', $u->rumah_id)->lockForUpdate()->first();
-            if (! $t) {
-                throw ValidationException::withMessages(['billId' => 'Tagihan tidak ditemukan.']);
-            }
-            if (in_array($t->status, ['LUNAS', 'DIBATALKAN'], true)) {
-                throw ValidationException::withMessages(['billId' => 'Tagihan ini sudah lunas atau dibatalkan.']);
-            }
+        $path = $request->file('proof')?->store('bukti-pembayaran', 'local');
 
-            $pending = (float) $t->pembayaran()->where('status', 'MENUNGGU')->sum('nominal');
-            $sisa = (float) $t->total - (float) $t->dibayar - $pending;
-            if ($amount > $sisa + 0.001) {
-                throw ValidationException::withMessages([
-                    'amount' => $sisa <= 0
-                        ? 'Masih ada pembayaran yang menunggu verifikasi untuk seluruh sisa tagihan ini.'
-                        : 'Nominal melebihi sisa tagihan yang bisa dibayar (' . Fmt::rupiah($sisa) . ').',
+        try {
+            $payment = DB::transaction(function () use ($u, $data, $metode, $ref, $amount, $path) {
+                $t = Tagihan::whereKey($data['billId'])->where('rumah_id', $u->rumah_id)->lockForUpdate()->first();
+                if (! $t) {
+                    throw ValidationException::withMessages(['billId' => 'Tagihan tidak ditemukan.']);
+                }
+                if (in_array($t->status, ['LUNAS', 'DIBATALKAN'], true)) {
+                    throw ValidationException::withMessages(['billId' => 'Tagihan ini sudah lunas atau dibatalkan.']);
+                }
+
+                $pending = (float) $t->pembayaran()->where('status', 'MENUNGGU')->sum('nominal');
+                $sisa = (float) $t->total - (float) $t->dibayar - $pending;
+                if ($amount > $sisa + 0.001) {
+                    throw ValidationException::withMessages([
+                        'amount' => $sisa <= 0
+                            ? 'Masih ada pembayaran yang menunggu verifikasi untuk seluruh sisa tagihan ini.'
+                            : 'Nominal melebihi sisa tagihan yang bisa dibayar (' . Fmt::rupiah($sisa) . ').',
+                    ]);
+                }
+
+                $p = Pembayaran::create([
+                    'tagihan_id'       => $t->id,
+                    'pembayar_id'      => $u->id,
+                    'nominal'          => $amount,
+                    'metode'           => $metode,
+                    'referensi_metode' => $ref,
+                    'bukti_path'       => $path,
+                    'status'           => 'MENUNGGU',
+                    'dibayar_pada'     => now(),
                 ]);
+
+                Audit::log($u, 'AJUKAN_PEMBAYARAN', 'Tagihan ' . $u->rumah?->nomor_rumah, Fmt::rupiah($amount) . ' via ' . Fmt::method($metode, $ref), $u->lingkungan_id);
+
+                return $p;
+            });
+        } catch (\Throwable $e) {
+            if ($path) {
+                Storage::disk('local')->delete($path);
             }
-
-            $p = Pembayaran::create([
-                'tagihan_id'       => $t->id,
-                'pembayar_id'      => $u->id,
-                'nominal'          => $amount,
-                'metode'           => $metode,
-                'referensi_metode' => $ref,
-                'status'           => 'MENUNGGU',
-                'dibayar_pada'     => now(),
-            ]);
-
-            Audit::log($u, 'AJUKAN_PEMBAYARAN', 'Tagihan ' . $u->rumah?->nomor_rumah, Fmt::rupiah($amount) . ' via ' . Fmt::method($metode, $ref), $u->lingkungan_id);
-
-            return $p;
-        });
+            throw $e;
+        }
 
         return response()->json(['id' => $payment->id, 'message' => 'Pembayaran dikirim untuk verifikasi.'], 201);
+    }
+
+    /** Detail satu transaksi pembayaran beserta tagihan terkait. */
+    public function show(Request $request, int $id)
+    {
+        $p = Pembayaran::with(['tagihan.rumah.kepalaKeluarga', 'pembayar'])->findOrFail($id);
+        $u = $request->user();
+
+        if ($this->isResident($request)) {
+            abort_unless((int) $p->tagihan?->rumah_id === (int) $u->rumah_id, 403, 'Transaksi ini bukan milik keluarga Anda.');
+        } else {
+            abort_unless(in_array((int) $p->tagihan?->rumah?->lingkungan_id, $this->scopeIds($request), true), 403, 'Transaksi ini di luar wilayah kewenangan Anda.');
+        }
+
+        $data = Presenters::transactionDetail($p);
+        $data['invoiceAvailable'] = $this->isResident($request)
+            && in_array($p->status, ['DIKONFIRMASI', 'DITOLAK'], true);
+
+        return response()->json($data);
+    }
+
+    /** Unduh/inline bukti pembayaran dengan cek scope per peran. */
+    public function proof(Request $request, int $id)
+    {
+        $p = Pembayaran::with('tagihan.rumah')->findOrFail($id);
+
+        abort_unless($this->canViewProof($request->user(), $p), 403, 'Bukti pembayaran ini di luar kewenangan Anda.');
+        abort_unless($p->bukti_path && Storage::disk('local')->exists($p->bukti_path), 404, 'Bukti pembayaran tidak tersedia.');
+
+        return response()->file(Storage::disk('local')->path($p->bukti_path), [
+            'Content-Disposition' => 'inline; filename="' . basename($p->bukti_path) . '"',
+        ]);
+    }
+
+    private function canViewProof($u, Pembayaran $p): bool
+    {
+        if ($u->peran === 'SUPER_ADMIN') {
+            return true;
+        }
+
+        $rumah = $p->tagihan?->rumah;
+        if (! $rumah) {
+            return false;
+        }
+
+        if (in_array($u->peran, ['KEPALA_KELUARGA', 'ANGGOTA_KELUARGA'], true)) {
+            return (int) $rumah->id === (int) $u->rumah_id;
+        }
+
+        return in_array((int) $rumah->lingkungan_id, Scope::ids($u), true);
     }
 
     /** Bendahara: konfirmasi. Trigger MySQL otomatis menambah tagihan.dibayar & mengubah status tagihan. */

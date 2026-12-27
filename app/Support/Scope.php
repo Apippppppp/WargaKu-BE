@@ -14,7 +14,7 @@ use App\Models\Rumah;
 class Scope
 {
     /** @return int[] */
-    public static function ids(Pengguna $u, ?int $requested = null): array
+    public static function ids($u, ?int $requested = null): array
     {
         switch ($u->peran) {
             case 'KEPALA_KELUARGA':
@@ -57,7 +57,7 @@ class Scope
     }
 
     /** Satu lingkungan saja, untuk membuat data baru (pengumuman, kegiatan, tagihan). */
-    public static function one(Pengguna $u, ?int $requested = null): int
+    public static function one($u, ?int $requested = null): int
     {
         return self::ids($u, $requested)[0];
     }

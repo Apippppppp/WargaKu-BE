@@ -12,13 +12,14 @@ class ScopeController extends ApiController
     public function index(Request $request)
     {
         $u = $request->user();
+        $peran = $u->peran ?? $u->role ?? 'SUPER_ADMIN';
 
         $q = Lingkungan::query()->with('parent')
             ->where('jenis', 'RT')->where('status', 'VERIFIED')->orderBy('nama');
 
-        if ($u->peran === 'KETUA_RW') {
+        if ($peran === 'KETUA_RW') {
             $q->where('parent_id', $u->lingkungan_id);
-        } elseif ($u->peran !== 'SUPER_ADMIN') {
+        } elseif (!in_array($peran, ['SUPER_ADMIN', 'PLATFORM_ADMIN'])) {
             $q->whereIn('id', Scope::ids($u));
         }
 

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Models\JenisIuran;
 use App\Models\Rumah;
 use App\Models\Tagihan;
+use App\Models\TagihanBatch;
 use App\Support\Audit;
 use App\Support\Fmt;
 use App\Support\Presenters;
@@ -38,7 +39,64 @@ class BillController extends ApiController
         );
     }
 
-    /** Tombol "Terbitkan tagihan" milik Ketua RT. */
+    /** Detail satu tagihan + riwayat pembayaran, status transaksi, dan akses invoice. */
+    public function show(Request $request, int $id)
+    {
+        $u = $request->user();
+        $t = Tagihan::with([
+            'rumah.kepalaKeluarga',
+            'rumah.lingkungan',
+            'jenisIuran',
+            'pembayaran' => fn ($q) => $q->orderByDesc('dibayar_pada'),
+        ])->findOrFail($id);
+
+        $resident = $this->isResident($request);
+        if ($resident) {
+            abort_unless((int) $t->rumah_id === (int) $u->rumah_id, 403, 'Tagihan ini bukan milik keluarga Anda.');
+        } else {
+            abort_unless(in_array((int) $t->rumah?->lingkungan_id, $this->scopeIds($request), true), 403, 'Tagihan ini di luar wilayah kewenangan Anda.');
+        }
+
+        $payments = $t->pembayaran->map(fn ($p) => Presenters::transaction($p))->values();
+        $invoicePayment = $t->pembayaran
+            ->first(fn ($p) => in_array($p->status, ['DIKONFIRMASI', 'DITOLAK'], true));
+
+        $remaining = max(0, (float) $t->total - (float) $t->dibayar);
+        $pending = $t->pembayaran->where('status', 'MENUNGGU')->sum('nominal');
+        $canPay = $resident
+            && $u->peran === 'KEPALA_KELUARGA'
+            && ! in_array($t->status, ['LUNAS', 'DIBATALKAN'], true)
+            && $remaining - (float) $pending > 0.001;
+
+        return response()->json([
+            'bill'    => Presenters::bill($t),
+            'payments'=> $payments,
+            'totals'  => [
+                'total'    => (float) $t->total,
+                'paid'     => (float) $t->dibayar,
+                'pending'  => (float) $pending,
+                'remaining'=> $remaining,
+            ],
+            'canPay'  => $canPay,
+            // Nominal pembayaran selalu berasal dari sisa tagihan di backend.
+            'payAmount' => max(0, $remaining - (float) $pending),
+            'paymentMethods' => [
+                ['code' => 'TRANSFER', 'label' => 'Transfer Bank', 'available' => false, 'reason' => 'Rekening tujuan belum dikonfigurasi oleh pengelola.'],
+                ['code' => 'QRIS', 'label' => 'QRIS', 'available' => false, 'reason' => 'Payment gateway QRIS belum dikonfigurasi.'],
+            ],
+            'invoice' => $invoicePayment ? [
+                'available' => $resident,
+                'paymentId' => (int) $invoicePayment->id,
+                'status'    => Fmt::PAYMENT_STATUS[$invoicePayment->status] ?? $invoicePayment->status,
+            ] : ['available' => false],
+            'batch' => $t->batch_id ? TagihanBatch::with('diterbitkanOleh')->find($t->batch_id) : null,
+            'publisher' => $t->batch_id
+                ? TagihanBatch::with('diterbitkanOleh')->find($t->batch_id)?->diterbitkanOleh?->nama_lengkap
+                : ($t->diterbitkan_oleh ? \App\Models\Pengguna::find($t->diterbitkan_oleh)?->nama_lengkap : null),
+        ]);
+    }
+
+    /** Tombol "Terbitkan tagihan" milik Ketua RT / RW (berbasis jenis iuran). */
     public function issue(Request $request)
     {
         $u = $request->user();
@@ -72,15 +130,35 @@ class BillController extends ApiController
 
         $houses = Rumah::where('lingkungan_id', $lingkId)->where('status', 'AKTIF')->count();
 
-        // INSERT IGNORE + UNIQUE KEY uq_tagihan_rutin: rumah yang sudah punya tagihan serupa dilewati.
-        $issued = DB::affectingStatement(
-            "INSERT IGNORE INTO tagihan
-                (rumah_id, jenis_iuran_id, judul, kategori, periode, total, status, jatuh_tempo, diterbitkan_oleh, diterbitkan_pada)
-             SELECT r.id, ?, ?, ?, ?, ?, 'BELUM_DIBAYAR', ?, ?, ?
-               FROM rumah r
-              WHERE r.lingkungan_id = ? AND r.status = 'AKTIF'",
-            [$jenis->id, $judul, $jenis->kategori, $data['period'], $jenis->nominal, $due, $u->id, now(), $lingkId]
-        );
+        $issued = 0;
+        DB::transaction(function () use ($u, $data, $jenis, $judul, $due, $lingkId, $houses, &$issued) {
+            $batch = TagihanBatch::create([
+                'lingkungan_id'    => $lingkId,
+                'judul'            => $judul,
+                'kategori'         => $jenis->kategori,
+                'deskripsi'        => null,
+                'tujuan'           => null,
+                'nominal'          => $jenis->nominal,
+                'periode'          => $data['period'],
+                'jatuh_tempo'      => $due,
+                'diterbitkan_oleh' => $u->id,
+                'diterbitkan_pada' => now(),
+            ]);
+
+            // INSERT IGNORE + UNIQUE KEY uq_tagihan_rutin: rumah yang sudah punya tagihan serupa dilewati.
+            $issued = DB::affectingStatement(
+                "INSERT IGNORE INTO tagihan
+                    (rumah_id, jenis_iuran_id, batch_id, judul, kategori, periode, total, status, jatuh_tempo, diterbitkan_oleh, diterbitkan_pada)
+                 SELECT r.id, ?, ?, ?, ?, ?, ?, 'BELUM_DIBAYAR', ?, ?, ?
+                   FROM rumah r
+                  WHERE r.lingkungan_id = ? AND r.status = 'AKTIF'",
+                [$jenis->id, $batch->id, $judul, $jenis->kategori, $data['period'], $jenis->nominal, $due, $u->id, now(), $lingkId]
+            );
+
+            if ($issued === 0) {
+                $batch->delete();
+            }
+        });
 
         Audit::log($u, 'TERBITKAN_TAGIHAN', 'Periode ' . Fmt::period($data['period']), "Total {$issued} rumah ({$jenis->nama})", $lingkId);
 
