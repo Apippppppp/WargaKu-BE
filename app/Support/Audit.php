@@ -17,6 +17,7 @@ class Audit
         'TERBITKAN_PENGUMUMAN'  => 'Terbitkan Pengumuman',
         'TAMBAH_KEGIATAN'       => 'Tambah Kegiatan',
         'UNDANG_ANGGOTA'        => 'Undang Anggota',
+        'HAPUS_ANGGOTA'         => 'Hapus Anggota',
         'VERIFIKASI_LINGKUNGAN' => 'Verifikasi Lingkungan',
         'UBAH_KONFIGURASI'      => 'Ubah Konfigurasi Platform',
         'TAMBAH_PENGGUNA'       => 'Tambah Akun Pengurus',

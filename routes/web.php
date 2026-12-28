@@ -82,6 +82,7 @@ Route::prefix('api')->group(function () use ($pengurus, $keuangan, $laporan, $wa
         // Warga
         Route::get('members', [MemberController::class, 'index'])->middleware($warga);
         Route::post('members/invite', [MemberController::class, 'invite'])->middleware($kepala);
+        Route::delete('members/{id}', [MemberController::class, 'destroy'])->whereNumber('id')->middleware($kepala);
 
         // Pengumuman & kegiatan
         Route::get('announcements', [AnnouncementController::class, 'index']);
